@@ -1,0 +1,100 @@
+
+services:
+
+  mqtt-broker:
+    image: eclipse-mosquitto:2
+    container_name: mqtt-broker
+    restart: unless-stopped
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    networks:
+      - temperature-network
+    healthcheck:
+      test: ["CMD", "mosquitto_pub", "-h", "localhost", "-t", "healthcheck", "-m", "ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres:
+    image: postgres:16
+    container_name: postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-temperature_db}
+      POSTGRES_USER: ${DB_USER:-temperature_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-temperature_password}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - temperature-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  temperature-producer:
+    build: ./producer
+    image: temperature-producer:latest
+    container_name: temperature-producer
+    restart: unless-stopped
+    environment:
+      MQTT_HOST: mqtt-broker
+      MQTT_PORT: 1883
+      MQTT_TOPIC: sensors/temperature
+    depends_on:
+      mqtt-broker:
+        condition: service_healthy
+    networks:
+      - temperature-network
+
+  temperature-processor:
+    build: ./processor
+    image: temperature-processor:latest
+    container_name: temperature-processor
+    restart: unless-stopped
+    environment:
+      MQTT_HOST: mqtt-broker
+      MQTT_PORT: 1883
+      MQTT_TOPIC: sensors/temperature
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-temperature_db}
+      DB_USER: ${DB_USER:-temperature_user}
+      DB_PASSWORD: ${DB_PASSWORD:-temperature_password}
+    depends_on:
+      mqtt-broker:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    networks:
+      - temperature-network
+
+  api:
+    build: ./api
+    image: temperature-api:latest
+    container_name: api
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-temperature_db}
+      DB_USER: ${DB_USER:-temperature_user}
+      DB_PASSWORD: ${DB_PASSWORD:-temperature_password}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - temperature-network
+
+networks:
+  temperature-network:
+    driver: bridge
+
+volumes:
+  postgres-data:
+    name: temperature-postgres-data
+
